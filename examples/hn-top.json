@@ -1,0 +1,9 @@
+{
+  "url": "https://news.ycombinator.com",
+  "steps": [
+    {"op": "goto", "url": "https://news.ycombinator.com"},
+    {"op": "waitFor", "selector": ".titleline", "timeoutMs": 20000},
+    {"op": "screenshot", "name": "hn-front", "fullPage": false},
+    {"op": "extract", "name": "hn-top5", "js": "return [...document.querySelectorAll('.titleline > a')].slice(0,5).map(a => ({title: a.innerText, href: a.href}));"}
+  ]
+}
