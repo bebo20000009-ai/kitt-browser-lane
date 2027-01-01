@@ -75,6 +75,9 @@ try {
   python -m pip install --quiet --disable-pip-version-check -r requirements.txt 2>&1 | Select-Object -Last 12 | ForEach-Object { Write-Host $_ }
   # MuseTalk's own requirements leave pieces out; install the set its loader imports in one go
   # rather than discovering them one failed run at a time.
+  # MuseTalk's code calls the UNet directly, which the newer diffusers no longer allows; pin the
+  # version its own requirements were written against.
+  python -m pip install --quiet --disable-pip-version-check "diffusers==0.24.0" 2>&1 | ForEach-Object { Write-Host $_ }
   python -m pip install --quiet --disable-pip-version-check openmim opencv-python-headless einops imageio imageio-ffmpeg librosa soundfile transformers diffusers accelerate omegaconf tqdm face-alignment ffmpeg-python 2>&1 | ForEach-Object { Write-Host $_ }
   mim install mmengine "mmcv>=2.0.0" "mmdet>=3.0.0" "mmpose>=1.1.0" 2>&1 | Select-Object -Last 12 | ForEach-Object { Write-Host $_ }
   Pop-Location
