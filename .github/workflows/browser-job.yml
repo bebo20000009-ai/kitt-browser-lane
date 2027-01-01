@@ -1,5 +1,7 @@
 name: browser-job
 
+run-name: lane-${{ inputs.job_id }}
+
 # kitt browser lane: one Windows runner, one real browser, one job, then gone.
 # Nothing is installed, no desktop is handed out, state is files and artifacts only.
 on:
@@ -11,6 +13,11 @@ on:
         type: string
       label:
         description: 'Optional label echoed into the log'
+        required: false
+        type: string
+        default: ''
+      job_id:
+        description: 'Client-generated id; becomes the run name so the client can find its own run'
         required: false
         type: string
         default: ''

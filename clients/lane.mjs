@@ -37,26 +37,22 @@ async function api(pathname, init = {}) {
 }
 
 export async function runJob(job, { label = '', pollMs = 5000, timeoutMs = 15 * 60 * 1000 } = {}) {
-  const before = await api(
-    `/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=20`
-  );
-  const known = new Set((before.workflow_runs || []).map((r) => r.id));
-
+  const jobId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   await api(`/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
-    body: JSON.stringify({ ref: 'main', inputs: { job: JSON.stringify(job), label } }),
+    body: JSON.stringify({ ref: 'main', inputs: { job: JSON.stringify(job), label, job_id: jobId } }),
   });
   const startedAt = Date.now();
 
-  // find the run this dispatch created
+  // find the run this dispatch created (its run name carries the job id)
   let run = null;
   while (Date.now() - startedAt < 120000) {
     const { workflow_runs } = await api(
       `/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=20`
     );
-    run = (workflow_runs || []).find((r) => !known.has(r.id));
+    run = (workflow_runs || []).find((r) => (r.name || '') === `lane-${jobId}`);
     if (run) break;
-    await sleep(2000);
+    await sleep(1500);
   }
   if (!run) throw new Error('dispatch did not create a run');
 
@@ -92,26 +88,26 @@ export async function runJob(job, { label = '', pollMs = 5000, timeoutMs = 15 * 
 
 // ---------------------------------------------------------------- CLI
 
-const args = process.argv.slice(2);
-let job = null;
-let label = '';
-if (args[0] === '--url') {
-  job = { url: args[1], steps: [{ op: 'goto', url: args[1] }, { op: 'screenshot', name: 'page', fullPage: true }] };
-  label = 'screenshot';
-} else if (args[0] === '--prompt') {
-  const url = args[1];
-  job = { url, prompt: args[2] || '', steps: [{ op: 'goto', url }, { op: 'screenshot', name: 'page', fullPage: true }, { op: 'extract', name: 'page-text', js: 'return {url: location.href, title: document.title, text: document.body.innerText.slice(0,20000)};' }] };
-  label = 'prompt';
-} else if (args[0]) {
-  job = JSON.parse(fs.readFileSync(args[0], 'utf8'));
-  label = path.basename(args[0]);
-}
-if (!job) {
-  console.error('usage: node clients/lane.mjs <job.json> | --url <url> | --prompt <url> "ask"');
-  process.exit(2);
-}
-
-if (import.meta.url === `file://${process.argv[1]}`.replace(/\\/g, '/') || process.argv[1].endsWith('lane.mjs')) {
+const isMain = process.argv[1] && /lane\.mjs$/.test(process.argv[1].replace(/\\/g, '/'));
+if (isMain) {
+  const args = process.argv.slice(2);
+  let job = null;
+  let label = '';
+  if (args[0] === '--url') {
+    job = { url: args[1], steps: [{ op: 'goto', url: args[1] }, { op: 'screenshot', name: 'page', fullPage: true }] };
+    label = 'screenshot';
+  } else if (args[0] === '--prompt') {
+    const url = args[1];
+    job = { url, prompt: args[2] || '', steps: [{ op: 'goto', url }, { op: 'screenshot', name: 'page', fullPage: true }, { op: 'extract', name: 'page-text', js: 'return {url: location.href, title: document.title, text: document.body.innerText.slice(0,20000)};' }] };
+    label = 'prompt';
+  } else if (args[0]) {
+    job = JSON.parse(fs.readFileSync(args[0], 'utf8'));
+    label = path.basename(args[0]);
+  }
+  if (!job) {
+    console.error('usage: node clients/lane.mjs <job.json> | --url <url> | --prompt <url> "ask"');
+    process.exit(2);
+  }
   runJob(job, { label })
     .then((r) => {
       console.log(JSON.stringify({ runId: r.runId, conclusion: r.conclusion, wallSeconds: Math.round(r.wallMs / 1000), outDir: r.outDir, finalUrl: r.result?.finalUrl, ok: r.result?.ok }, null, 2));
