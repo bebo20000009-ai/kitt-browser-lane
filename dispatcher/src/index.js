@@ -246,13 +246,13 @@ async function runLaneOnce(env, job, jobId) {
 
   const rootResultBytes = files.get('result.json');
   const rootResult = rootResultBytes ? JSON.parse(dec(rootResultBytes)) : null;
-  const artifacts = [];
+  const docArtifacts = [];
   for (const [name, bytes] of files) {
     if (!name.startsWith('artifacts/')) continue;
-    if (artifacts.length >= 6 || bytes.byteLength > budget) continue;
+    if (docArtifacts.length >= 6 || bytes.byteLength > budget) continue;
     budget -= bytes.byteLength;
     const meta = ((rootResult && rootResult.artifacts) || []).find((a) => a.path && a.path.endsWith(name.slice('artifacts/'.length)));
-    artifacts.push({
+    docArtifacts.push({
       name: name.slice('artifacts/'.length),
       bytes: bytes.byteLength,
       sha256: meta ? meta.sha256 : null,
@@ -265,7 +265,7 @@ async function runLaneOnce(env, job, jobId) {
     runId: run.id,
     runUrl: run.html_url,
     kind: (rootResult && rootResult.kind) || 'browser',
-    artifacts,
+    artifacts: docArtifacts,
     ok: tasks.length > 0 && tasks.every((t) => t.ok),
     finalUrl: first.finalUrl,
     title: first.title,
