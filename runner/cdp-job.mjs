@@ -40,7 +40,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let raw = {};
 try {
-  raw = JSON.parse(process.env.JOB || '{}');
+  const fileArg = process.argv.indexOf('--job-file');
+  if (fileArg > -1 && process.argv[fileArg + 1]) {
+    raw = JSON.parse(fs.readFileSync(process.argv[fileArg + 1], 'utf8'));
+  } else {
+    raw = JSON.parse(process.env.JOB || '{}');
+  }
 } catch {
   raw = {};
 }

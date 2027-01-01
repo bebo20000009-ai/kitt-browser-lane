@@ -1,0 +1,81 @@
+name: browser-job
+
+run-name: lane-${{ inputs.job_id }}
+
+# kitt browser lane. One Windows runner, one job, then gone.
+# Nothing of the job lives in this repository: the payload is pulled from the dispatcher
+# with a GitHub OIDC identity token, and the artifact is pushed straight back to it.
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'Job id from the dispatcher; the payload is pulled with this id'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  run:
+    name: lane
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lane start
+        shell: pwsh
+        run: |
+          "LANE_START $((Get-Date).ToUniversalTime().ToString('o')) runner=$env:RUNNER_NAME os=$env:RUNNER_OS job=${{ inputs.job_id }}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Pull the job
+        shell: pwsh
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+        run: node runner/fetch-job.mjs
+
+      - name: Install tools for this kind
+        if: env.KIND == 'pdf_read'
+        shell: pwsh
+        run: python -m pip install --quiet --disable-pip-version-check pypdf
+
+      - name: Install LibreOffice for this kind
+        if: env.KIND == 'letter_pdf' || env.KIND == 'doc_pdf'
+        shell: pwsh
+        run: choco install libreoffice-fresh -y --no-progress --limit-output
+
+      - name: Run browser job
+        if: env.KIND == 'browser'
+        shell: pwsh
+        env:
+          JOB_FILE: out/job.json
+          OUT_DIR: out
+        run: node runner/cdp-job.mjs --job-file out/job.json
+
+      - name: Run document job
+        if: env.KIND != 'browser'
+        shell: pwsh
+        run: pwsh -NoProfile -File runner/run-kind.ps1 -Kind $env:KIND -JobFile (Join-Path $PWD 'out\job.json') -OutDir (Join-Path $PWD 'out\artifacts')
+
+      - name: Push the result back
+        if: always()
+        shell: pwsh
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+        run: node runner/post-result.mjs
+
+      - name: Lane end
+        if: always()
+        shell: pwsh
+        run: |
+          "LANE_END $((Get-Date).ToUniversalTime().ToString('o'))"
