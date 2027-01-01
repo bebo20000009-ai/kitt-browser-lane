@@ -80,9 +80,10 @@ try {
 
   # ---- 4. weights ------------------------------------------------------------------------------
   $result.stage = "weights"
-  python -m pip install --quiet --disable-pip-version-check "huggingface_hub[cli]" 2>&1 | ForEach-Object { Write-Host $_ }
+  python -m pip install --quiet --disable-pip-version-check huggingface_hub 2>&1 | ForEach-Object { Write-Host $_ }
   $models = "$work\MuseTalk\models"
-  huggingface-cli download TMElyralab/MuseTalk --local-dir $models 2>&1 | Select-Object -Last 5 | ForEach-Object { Write-Host $_ }
+  # the CLI was renamed from huggingface-cli to hf, so call the library directly and skip the name churn
+  python -c "from huggingface_hub import snapshot_download; snapshot_download('TMElyralab/MuseTalk', local_dir=r'$models')" 2>&1 | Select-Object -Last 5 | ForEach-Object { Write-Host $_ }
   if (Test-Path $models) {
     $result.weights_bytes = (Get-ChildItem -Recurse -File $models | Measure-Object -Property Length -Sum).Sum
   }
