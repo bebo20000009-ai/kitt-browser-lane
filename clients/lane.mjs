@@ -40,7 +40,7 @@ export async function runJob(job, { label = '', pollMs = 5000, timeoutMs = 15 * 
   const jobId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   await api(`/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
-    body: JSON.stringify({ ref: 'main', inputs: { job: JSON.stringify(job), label, job_id: jobId } }),
+    body: JSON.stringify({ ref: 'main', inputs: { job: JSON.stringify(job), kind: String(job.kind || 'browser'), label, job_id: jobId } }),
   });
   const startedAt = Date.now();
 

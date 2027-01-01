@@ -158,7 +158,7 @@ async function runLaneOnce(env, job, jobId) {
     method: 'POST',
     body: JSON.stringify({
       ref: env.LANE_REF || 'main',
-      inputs: { job: JSON.stringify(job), label: `dispatcher-${jobId}`, job_id: jobId },
+      inputs: { job: JSON.stringify(job), kind: String(job.kind || 'browser'), label: `dispatcher-${jobId}`, job_id: jobId },
     }),
   });
   if (!dispatch.ok && dispatch.status !== 204) {
@@ -244,10 +244,28 @@ async function runLaneOnce(env, job, jobId) {
     tasks.push(task);
   }
 
+  const rootResultBytes = files.get('result.json');
+  const rootResult = rootResultBytes ? JSON.parse(dec(rootResultBytes)) : null;
+  const artifacts = [];
+  for (const [name, bytes] of files) {
+    if (!name.startsWith('artifacts/')) continue;
+    if (artifacts.length >= 6 || bytes.byteLength > budget) continue;
+    budget -= bytes.byteLength;
+    const meta = ((rootResult && rootResult.artifacts) || []).find((a) => a.path && a.path.endsWith(name.slice('artifacts/'.length)));
+    artifacts.push({
+      name: name.slice('artifacts/'.length),
+      bytes: bytes.byteLength,
+      sha256: meta ? meta.sha256 : null,
+      base64: b64(bytes),
+    });
+  }
+
   const first = tasks[0] || {};
   return {
     runId: run.id,
     runUrl: run.html_url,
+    kind: (rootResult && rootResult.kind) || 'browser',
+    artifacts,
     ok: tasks.length > 0 && tasks.every((t) => t.ok),
     finalUrl: first.finalUrl,
     title: first.title,
