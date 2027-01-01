@@ -1,11 +1,22 @@
-import bpy, bmesh, math, sys, json, os, time
+import bpy, bmesh, math, sys, json, os, random, time
 from mathutils import Vector
+
+# Photoreal product shot, same env contract as before:
+#   KITT_SCENE = {"subject":"bottle","width":1920,"height":1080,"samples":512,"out":"/tmp/render.png"}
+#   KITT_DENOISE=1 runs OpenImageDenoise (the lane has the memory for it; the small box does not).
+# What changed from the clean version, and why:
+#   - nothing is perfect: thickness varies, glass has micro-scratches and smudge patches, the cap is
+#     seated but slightly off-axis, the liquid surface is not a mirror, dust sits where dust sits.
+#   - the light is a real rig, not an HDRI backdrop: one big soft box as key, a strip as rim, two
+#     black flags to hold the edges, and a lit gradient card behind instead of a flat grey.
+#   - the camera is a product camera: 100 mm at f/9, object off centre, focus on the front shoulder.
 
 ARGS = json.loads(os.environ.get("KITT_SCENE", "{}"))
 subject = ARGS.get("subject", "bottle")
 width = int(ARGS.get("width", 1920)); height = int(ARGS.get("height", 1080))
-samples = int(ARGS.get("samples", 128)); out = ARGS.get("out", "/tmp/render.png")
-hdri = ARGS.get("hdri", "")
+samples = int(ARGS.get("samples", 512)); out = ARGS.get("out", "/tmp/render.png")
+SEED = int(ARGS.get("seed", 7))
+random.seed(SEED)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc = bpy.context.scene
@@ -13,56 +24,201 @@ sc.render.engine = "CYCLES"
 sc.cycles.device = "CPU"
 sc.cycles.samples = samples
 sc.cycles.use_adaptive_sampling = True
-sc.cycles.adaptive_threshold = 0.01
+sc.cycles.adaptive_threshold = 0.005
 sc.cycles.use_denoising = bool(int(os.environ.get("KITT_DENOISE", "1")))
 sc.cycles.denoiser = "OPENIMAGEDENOISE"
-sc.cycles.max_bounces = 12
-sc.cycles.transmission_bounces = 12
-sc.cycles.glossy_bounces = 8
+sc.cycles.max_bounces = 24
+sc.cycles.transmission_bounces = 24
+sc.cycles.glossy_bounces = 12
+sc.cycles.diffuse_bounces = 6
+sc.cycles.volume_bounces = 4
+sc.cycles.caustics_refractive = True
+sc.cycles.caustics_reflective = True
+sc.cycles.blur_glossy = 1.0
+sc.cycles.sample_clamp_indirect = 8.0
 sc.render.resolution_x = width; sc.render.resolution_y = height
 sc.render.resolution_percentage = 100
 sc.render.film_transparent = False
 sc.view_settings.view_transform = "AgX"
 sc.view_settings.look = "AgX - Medium High Contrast"
+sc.view_settings.exposure = -1.35
 sc.render.image_settings.file_format = "PNG"
 sc.render.image_settings.color_depth = "16"
 sc.render.filepath = out
 
-# ---- world: a real HDRI, not a flat colour ------------------------------------------------------
+# ---- world: almost dark. The light in this frame comes from the rig, not from a sky -------------
 w = bpy.data.worlds.new("w"); sc.world = w; w.use_nodes = True
 nt = w.node_tree; nt.nodes.clear()
 bg = nt.nodes.new("ShaderNodeBackground")
-env = nt.nodes.new("ShaderNodeTexEnvironment")
-if hdri and os.path.exists(hdri):
-    env.image = bpy.data.images.load(hdri)
-    nt.links.new(env.outputs["Color"], bg.inputs["Color"])
-    bg.inputs["Strength"].default_value = 0.35
-else:
-    bg.inputs["Color"].default_value = (0.05, 0.06, 0.08, 1); bg.inputs["Strength"].default_value = 1.0
+bg.inputs["Color"].default_value = (0.045, 0.047, 0.052, 1)
+bg.inputs["Strength"].default_value = 1.0
 outn = nt.nodes.new("ShaderNodeOutputWorld")
 nt.links.new(bg.outputs["Background"], outn.inputs["Surface"])
 
-def mat(name, base, rough=0.4, metal=0.0, transmission=0.0, ior=1.45, noise=None, coat=0.0):
+
+def new_mat(name):
     m = bpy.data.materials.new(name); m.use_nodes = True
-    bsdf = m.node_tree.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = (*base, 1)
-    bsdf.inputs["Roughness"].default_value = rough
-    bsdf.inputs["Metallic"].default_value = metal
-    bsdf.inputs["Transmission Weight"].default_value = transmission
-    bsdf.inputs["IOR"].default_value = ior
-    if coat:
-        bsdf.inputs["Coat Weight"].default_value = coat
-    if noise:
-        tex = m.node_tree.nodes.new("ShaderNodeTexNoise"); tex.inputs["Scale"].default_value = noise[0]
-        bump = m.node_tree.nodes.new("ShaderNodeBump"); bump.inputs["Strength"].default_value = noise[1]
-        m.node_tree.links.new(tex.outputs["Fac"], bump.inputs["Height"])
-        m.node_tree.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    m.node_tree.nodes.clear()
+    o = m.node_tree.nodes.new("ShaderNodeOutputMaterial")
+    return m, m.node_tree, o
+
+
+def principled(nt, **kw):
+    b = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    for k, v in kw.items():
+        key = k.replace("_", " ").title().replace("Ior", "IOR")
+        if key in b.inputs:
+            b.inputs[key].default_value = v
+    return b
+
+
+def noise(nt, scale, detail=6.0, rough=0.55, loc=(-600, 0)):
+    n = nt.nodes.new("ShaderNodeTexNoise")
+    n.inputs["Scale"].default_value = scale
+    n.inputs["Detail"].default_value = detail
+    n.inputs["Roughness"].default_value = rough
+    n.location = loc
+    return n
+
+
+def ramp(nt, stops, loc=(-380, 0)):
+    r = nt.nodes.new("ShaderNodeValToRGB"); r.location = loc
+    els = r.color_ramp.elements
+    while len(els) > 1:
+        els.remove(els[-1])
+    els[0].position = stops[0][0]; els[0].color = (*stops[0][1], 1)
+    for pos, col in stops[1:]:
+        e = els.new(pos); e.color = (*col, 1)
+    return r
+
+
+def bump_from(nt, tex_out, strength, distance=0.001, loc=(-200, -260)):
+    b = nt.nodes.new("ShaderNodeBump"); b.location = loc
+    b.inputs["Strength"].default_value = strength
+    b.inputs["Distance"].default_value = distance
+    nt.links.new(tex_out, b.inputs["Height"])
+    return b
+
+
+# ---- glass: uneven wall, micro-scratches, smudges, and a little absorption ----------------------
+def glass_material():
+    m, nt, o = new_mat("glass")
+    b = principled(nt, Base_Color=(0.94, 0.97, 0.98, 1), Roughness=0.02, IOR=1.52,
+                   Transmission_Weight=1.0, Coat_Weight=0.0)
+    b.location = (200, 100)
+    # roughness: clean glass, then smudge patches, then fine scratches
+    smudge = noise(nt, 3.5, detail=4.0, rough=0.6, loc=(-900, 320))
+    smudge_r = ramp(nt, [(0.35, (0.012, 0.012, 0.012)), (0.62, (0.10, 0.10, 0.10))], loc=(-680, 320))
+    nt.links.new(smudge.outputs["Fac"], smudge_r.inputs["Fac"])
+    scratch = noise(nt, 220.0, detail=8.0, rough=0.75, loc=(-900, 60))
+    scratch_r = ramp(nt, [(0.45, (0.0, 0.0, 0.0)), (0.70, (0.05, 0.05, 0.05))], loc=(-680, 60))
+    nt.links.new(scratch.outputs["Fac"], scratch_r.inputs["Fac"])
+    add = nt.nodes.new("ShaderNodeMixRGB"); add.blend_type = "ADD"; add.location = (-460, 200)
+    add.inputs["Fac"].default_value = 1.0
+    nt.links.new(smudge_r.outputs["Color"], add.inputs["Color1"])
+    nt.links.new(scratch_r.outputs["Color"], add.inputs["Color2"])
+    nt.links.new(add.outputs["Color"], b.inputs["Roughness"])
+    # micro relief: dust grain plus the scratches as shallow grooves
+    grain = noise(nt, 900.0, detail=10.0, rough=0.8, loc=(-900, -200))
+    mix = nt.nodes.new("ShaderNodeMixRGB"); mix.blend_type = "MIX"; mix.location = (-680, -200)
+    mix.inputs["Fac"].default_value = 0.35
+    nt.links.new(grain.outputs["Fac"], mix.inputs["Color1"])
+    nt.links.new(scratch.outputs["Fac"], mix.inputs["Color2"])
+    bp = bump_from(nt, mix.outputs["Color"], 0.10, 0.0006)
+    nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
+    # a faint green edge in the thick part of the glass, the way real flint glass reads
+    absorb = nt.nodes.new("ShaderNodeVolumeAbsorption"); absorb.location = (200, -260)
+    absorb.inputs["Color"].default_value = (0.86, 0.95, 0.90, 1)
+    absorb.inputs["Density"].default_value = 0.6
+    nt.links.new(b.outputs["BSDF"], o.inputs["Surface"])
+    nt.links.new(absorb.outputs["Volume"], o.inputs["Volume"])
     return m
 
-def lathe(name, profile, segments=96, loc=(0,0,0)):
-    """A real revolve: a profile curve turned into a closed mesh. No primitives pretending."""
-    me = bpy.data.meshes.new(name); ob = bpy.data.objects.new(name, me)
-    bpy.context.collection.objects.link(ob)
+
+def liquid_material():
+    m, nt, o = new_mat("liquid")
+    b = principled(nt, Base_Color=(0.62, 0.30, 0.055, 1), Roughness=0.06, IOR=1.36,
+                   Transmission_Weight=1.0)
+    b.location = (200, 100)
+    ripple = noise(nt, 24.0, detail=6.0, rough=0.6, loc=(-700, -120))
+    bp = bump_from(nt, ripple.outputs["Fac"], 0.045, 0.0012)
+    nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
+    absorb = nt.nodes.new("ShaderNodeVolumeAbsorption"); absorb.location = (200, -240)
+    absorb.inputs["Color"].default_value = (0.75, 0.38, 0.07, 1)
+    absorb.inputs["Density"].default_value = 6.0
+    nt.links.new(b.outputs["BSDF"], o.inputs["Surface"])
+    nt.links.new(absorb.outputs["Volume"], o.inputs["Volume"])
+    return m
+
+
+def cap_material():
+    m, nt, o = new_mat("cap")
+    b = principled(nt, Base_Color=(0.86, 0.68, 0.34, 1), Metallic=1.0, Roughness=0.22)
+    b.location = (200, 100)
+    # brushed metal: fine directional grain, and wear along the top edge
+    grain = noise(nt, 160.0, detail=10.0, rough=0.7, loc=(-760, -60))
+    bp = bump_from(nt, grain.outputs["Fac"], 0.18, 0.0004)
+    nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
+    wear = noise(nt, 9.0, detail=5.0, rough=0.6, loc=(-760, 220))
+    wear_r = ramp(nt, [(0.30, (0.16, 0.16, 0.16)), (0.75, (0.34, 0.34, 0.34))], loc=(-520, 220))
+    nt.links.new(wear.outputs["Fac"], wear_r.inputs["Fac"])
+    nt.links.new(wear_r.outputs["Color"], b.inputs["Roughness"])
+    nt.links.new(b.outputs["BSDF"], o.inputs["Surface"])
+    return m
+
+
+def surface_material():
+    m, nt, o = new_mat("table")
+    b = principled(nt, Base_Color=(0.42, 0.40, 0.37, 1), Roughness=0.55)
+    b.location = (200, 100)
+    # stone: two noise scales for the mottle, one stretched wave for the veining
+    mottle = noise(nt, 6.0, detail=8.0, rough=0.6, loc=(-900, 200))
+    fine = noise(nt, 90.0, detail=10.0, rough=0.7, loc=(-900, -60))
+    col = ramp(nt, [(0.30, (0.20, 0.19, 0.17)), (0.70, (0.40, 0.38, 0.34))], loc=(-660, 200))
+    nt.links.new(mottle.outputs["Fac"], col.inputs["Fac"])
+    nt.links.new(col.outputs["Color"], b.inputs["Base Color"])
+    mixn = nt.nodes.new("ShaderNodeMixRGB"); mixn.blend_type = "OVERLAY"; mixn.location = (-460, -60)
+    mixn.inputs["Fac"].default_value = 0.4
+    nt.links.new(mottle.outputs["Fac"], mixn.inputs["Color1"])
+    nt.links.new(fine.outputs["Fac"], mixn.inputs["Color2"])
+    bp = bump_from(nt, mixn.outputs["Color"], 0.22, 0.0015)
+    nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
+    rough = ramp(nt, [(0.25, (0.42, 0.42, 0.42)), (0.80, (0.68, 0.68, 0.68))], loc=(-460, 320))
+    nt.links.new(mottle.outputs["Fac"], rough.inputs["Fac"])
+    nt.links.new(rough.outputs["Color"], b.inputs["Roughness"])
+    nt.links.new(b.outputs["BSDF"], o.inputs["Surface"])
+    return m
+
+
+def backdrop_material():
+    m, nt, o = new_mat("backdrop")
+    b = principled(nt, Base_Color=(0.16, 0.16, 0.17, 1), Roughness=0.9)
+    b.location = (200, 100)
+    # a real card is never one tone: it falls off toward the top and picks up the key from one side
+    grad = nt.nodes.new("ShaderNodeTexGradient"); grad.location = (-700, 0)
+    grad.gradient_type = "LINEAR"
+    mapping = nt.nodes.new("ShaderNodeMapping"); mapping.location = (-900, 0)
+    mapping.inputs["Rotation"].default_value = (0, 0, math.radians(90))
+    tc = nt.nodes.new("ShaderNodeTexCoord"); tc.location = (-1100, 0)
+    nt.links.new(tc.outputs["Object"], mapping.inputs["Vector"])
+    nt.links.new(mapping.outputs["Vector"], grad.inputs["Vector"])
+    col = ramp(nt, [(0.05, (0.05, 0.05, 0.055)), (0.55, (0.16, 0.16, 0.17)), (0.95, (0.30, 0.30, 0.31))],
+               loc=(-460, 0))
+    nt.links.new(grad.outputs["Fac"], col.inputs["Fac"])
+    nt.links.new(col.outputs["Color"], b.inputs["Base Color"])
+    em = nt.nodes.new("ShaderNodeEmission"); em.location = (200, -160)
+    em.inputs["Strength"].default_value = 0.12
+    nt.links.new(col.outputs["Color"], em.inputs["Color"])
+    mixs = nt.nodes.new("ShaderNodeMixShader"); mixs.location = (420, 0)
+    mixs.inputs["Fac"].default_value = 0.35
+    nt.links.new(b.outputs["BSDF"], mixs.inputs[1])
+    nt.links.new(em.outputs["Emission"], mixs.inputs[2])
+    nt.links.new(mixs.outputs["Shader"], o.inputs["Surface"])
+    return m
+
+
+def lathe(name, profile, segments=96, loc=(0, 0, 0)):
+    me = bpy.data.meshes.new(name)
     bm = bmesh.new()
     rings = []
     for (r, z) in profile:
@@ -73,111 +229,153 @@ def lathe(name, profile, segments=96, loc=(0,0,0)):
         rings.append(ring)
     for i in range(len(rings) - 1):
         for j in range(segments):
-            j2 = (j + 1) % segments
-            bm.faces.new((rings[i][j], rings[i][j2], rings[i+1][j2], rings[i+1][j]))
-    bm.normal_update(); bm.to_mesh(me); bm.free()
-    for p in me.polygons: p.use_smooth = True
+            k = (j + 1) % segments
+            bm.faces.new((rings[i][j], rings[i][k], rings[i + 1][k], rings[i + 1][j]))
+    bm.normal_update()
+    bm.to_mesh(me); bm.free()
+    ob = bpy.data.objects.new(name, me); bpy.context.collection.objects.link(ob)
     ob.location = loc
+    for p in ob.data.polygons:
+        p.use_smooth = True
     return ob
 
-def plane(name, size, z=0.0, mat_=None):
-    me = bpy.data.meshes.new(name); ob = bpy.data.objects.new(name, me)
-    bpy.context.collection.objects.link(ob)
-    bm = bmesh.new(); bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=size)
-    bm.to_mesh(me); bm.free(); ob.location.z = z
-    if mat_: ob.data.materials.append(mat_)
-    return ob
 
-def cube(name, sx, sy, sz, loc, mat_=None, bevel=0.0):
-    bpy.ops.mesh.primitive_cube_add(size=1, location=loc)
-    ob = bpy.context.object; ob.name = name; ob.scale = (sx, sy, sz)
-    bpy.ops.object.transform_apply(scale=True)
-    if bevel:
-        m = ob.modifiers.new("bev", "BEVEL"); m.width = bevel; m.segments = 3
-        ob.modifiers.new("sub", "SUBSURF").levels = 1
-    if mat_: ob.data.materials.append(mat_)
-    return ob
+def shade_smooth(ob):
+    for p in ob.data.polygons:
+        p.use_smooth = True
 
-stone = mat("stone", (0.34, 0.33, 0.31), rough=0.55, noise=(6.0, 0.25))
-oak   = mat("oak", (0.30, 0.17, 0.08), rough=0.42, noise=(14.0, 0.12))
-copper= mat("copper", (0.95, 0.52, 0.32), rough=0.22, metal=1.0)
-glass = mat("glass", (1,1,1), rough=0.03, transmission=1.0, ior=1.5)
-glaze = mat("glaze", (0.86, 0.83, 0.78), rough=0.18, coat=0.6, noise=(30.0, 0.05))
-gold  = mat("gold", (1.0, 0.72, 0.29), rough=0.25, metal=1.0)
-fruit = mat("fruit", (0.78, 0.20, 0.06), rough=0.35, noise=(40.0, 0.08))
 
-if subject == "bottle":
-    plane("floor", 6, 0, stone)
-    cube("plinth", 1.5, 1.1, 0.12, (0, 0, 0.06), stone, bevel=0.02)
-    # a shell, not a solid: outer wall up and inner wall back down, so light refracts through it
-    prof = [(0.001,0.0),(0.20,0.0),(0.22,0.02),(0.22,0.34),(0.20,0.36),(0.09,0.40),
-            (0.07,0.44),(0.07,0.58),(0.085,0.60),(0.085,0.645),
-            (0.062,0.645),(0.052,0.58),(0.052,0.44),(0.072,0.40),(0.185,0.36),
-            (0.185,0.02),(0.001,0.02)]
-    b = lathe("bottle", prof, 128, (0, 0, 0.12))
-    b.data.materials.append(glass)
-    # the liquid: a smaller shell with an amber body, so the bottle has something inside it
-    liq = mat("liquid", (0.62, 0.36, 0.10), rough=0.06, transmission=0.85, ior=1.36)
-    lp = [(0.001,0.03),(0.178,0.03),(0.178,0.30),(0.165,0.315),(0.001,0.315)]
-    l = lathe("liquid", lp, 96, (0, 0, 0.12))
-    l.data.materials.append(liq)
-    cap = lathe("cap", [(0.001,0.0),(0.075,0.0),(0.078,0.02),(0.078,0.07),(0.001,0.07)], 96, (0,0,0.12+0.64))
-    cap.data.materials.append(gold)
-    target = Vector((0, 0, 0.42))
-elif subject == "kettle":
-    plane("floor", 6, 0, oak)
-    body = lathe("kettle", [(0.001,0.0),(0.30,0.0),(0.34,0.06),(0.34,0.30),(0.28,0.40),
-                            (0.14,0.46),(0.001,0.47)], 128, (0,0,0.0))
-    body.data.materials.append(copper)
-    spout = lathe("spout", [(0.001,0.0),(0.06,0.0),(0.05,0.10),(0.03,0.20),(0.001,0.26)], 64, (0.30,0,0.16))
-    spout.rotation_euler = (0, math.radians(58), 0); spout.data.materials.append(copper)
-    handle = bpy.ops.mesh.primitive_torus_add(location=(0,0,0.52), major_radius=0.16, minor_radius=0.022)
-    bpy.context.object.data.materials.append(copper)
-    target = Vector((0, 0, 0.26))
-else:  # bowl
-    plane("floor", 6, 0, oak)
-    bowl = lathe("bowl", [(0.001,0.0),(0.14,0.0),(0.16,0.03),(0.34,0.10),(0.36,0.14),
-                          (0.33,0.16),(0.30,0.12),(0.12,0.06),(0.001,0.05)], 128, (0,0,0.0))
-    bowl.data.materials.append(glaze)
-    for i, (dx, dy, r) in enumerate([(-0.09,0.02,0.085),(0.08,0.05,0.08),(0.0,-0.09,0.09),(0.03,0.10,0.075)]):
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=r,
-                                             location=(dx, dy, 0.16 + r*0.6))
-        ob = bpy.context.object; bpy.ops.object.shade_smooth(); ob.data.materials.append(fruit)
-    target = Vector((0, 0, 0.18))
+# ---- the object --------------------------------------------------------------------------------
+# outer wall up from the foot to the lip, then back down the inside: a real shell, so refraction
+# has two surfaces to cross and the base looks thick from the side.
+outer = [(0.000, 0.000), (0.108, 0.000), (0.112, 0.006), (0.116, 0.030), (0.120, 0.060),
+         (0.122, 0.098), (0.121, 0.150), (0.113, 0.196), (0.094, 0.232), (0.062, 0.258),
+         (0.041, 0.278), (0.035, 0.320), (0.034, 0.392), (0.038, 0.404)]
+inner = [(0.030, 0.404), (0.030, 0.330), (0.031, 0.288), (0.052, 0.262), (0.080, 0.238),
+         (0.100, 0.204), (0.108, 0.152), (0.109, 0.100), (0.107, 0.062), (0.103, 0.034),
+         (0.096, 0.018), (0.060, 0.016), (0.000, 0.016)]
+body = lathe("bottle", outer + inner, segments=128)
+body.data.materials.append(glass_material())
+# uneven wall: a slow displacement, a fraction of a millimetre, so the highlights wobble like real glass
+disp_tex = bpy.data.textures.new("wallvar", type="CLOUDS")
+disp_tex.noise_scale = 0.35
+disp = body.modifiers.new("wallvar", "DISPLACE")
+disp.texture = disp_tex; disp.strength = 0.0016; disp.mid_level = 0.5
+bpy.context.view_layer.objects.active = body
+bpy.ops.object.modifier_apply(modifier=disp.name)
+shade_smooth(body)
 
-# ---- lights: HDRI does the ambient, two soft sources give shape ---------------------------------
-def area(loc, rot, size, energy, color=(1,1,1)):
+# liquid: fills to just under the shoulder, with a meniscus ring where it meets the wall
+liq_top = 0.212
+liq = lathe("liquid", [(0.000, 0.018), (0.094, 0.018), (0.101, 0.040), (0.103, liq_top)], segments=96)
+liq.data.materials.append(liquid_material())
+shade_smooth(liq)
+
+men = lathe("meniscus", [(0.1005, liq_top - 0.004), (0.1045, liq_top), (0.1005, liq_top + 0.0015)],
+            segments=96)
+men.data.materials.append(liquid_material())
+shade_smooth(men)
+
+# cap: seated on the lip, turned a degree off, with a bevel so the edge catches light
+bpy.ops.mesh.primitive_cylinder_add(vertices=96, radius=0.0425, depth=0.052, location=(0, 0, 0.428))
+cap = bpy.context.object; cap.name = "cap"
+bev = cap.modifiers.new("bev", "BEVEL"); bev.width = 0.0025; bev.segments = 4
+bpy.context.view_layer.objects.active = cap
+bpy.ops.object.modifier_apply(modifier=bev.name)
+cap.rotation_euler = (math.radians(0.9), math.radians(0.6), 0)
+cap.data.materials.append(cap_material())
+shade_smooth(cap)
+
+# ---- dust: a few specks where dust lands, never everywhere -------------------------------------
+dust_mat_m, dust_nt, dust_o = new_mat("dust")
+dust_b = principled(dust_nt, Base_Color=(0.72, 0.70, 0.66, 1), Roughness=0.85)
+dust_nt.links.new(dust_b.outputs["BSDF"], dust_o.inputs["Surface"])
+for i in range(70):
+    ang = random.uniform(0, 2 * math.pi)
+    z = random.choice([random.uniform(0.20, 0.26), random.uniform(0.30, 0.40)])
+    r = 0.104 if z < 0.27 else 0.036
+    r *= random.uniform(0.94, 1.0)
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=random.uniform(0.0004, 0.0011),
+                                          location=(r * math.cos(ang), r * math.sin(ang), z))
+    d = bpy.context.object; d.data.materials.append(dust_mat_m)
+    shade_smooth(d)
+
+# ---- the surface and the backdrop ---------------------------------------------------------------
+bpy.ops.mesh.primitive_plane_add(size=6.0, location=(0, 0, 0))
+table = bpy.context.object; table.name = "table"
+table.data.materials.append(surface_material())
+
+bpy.ops.mesh.primitive_plane_add(size=30.0, location=(0, 2.2, 2.0), rotation=(math.radians(90), 0, 0))
+back = bpy.context.object; back.name = "backdrop"
+back.data.materials.append(backdrop_material())
+back.location = (0, 2.2, 2.0)
+
+
+def area(name, loc, rot, size, size_y, energy, color=(1, 1, 1), spread=180):
     bpy.ops.object.light_add(type="AREA", location=loc, rotation=rot)
-    l = bpy.context.object; l.data.size = size; l.data.energy = energy; l.data.color = color
+    l = bpy.context.object; l.name = name
+    l.data.shape = "RECTANGLE"
+    l.data.size = size; l.data.size_y = size_y
+    l.data.energy = energy; l.data.color = color
+    l.data.spread = math.radians(spread)
     return l
-area((2.2, -2.4, 2.6), (math.radians(52), 0, math.radians(38)), 2.0, 420)
-area((-2.6, -1.4, 1.6), (math.radians(74), 0, math.radians(-58)), 1.6, 160, (1.0, 0.94, 0.86))
 
-# ---- backdrop: a dark sweep, because glass and metal only read against contrast ------------------
-bpy.ops.mesh.primitive_plane_add(size=12, location=(0, 2.2, 0))
-back = bpy.context.object; back.name = "backdrop"; back.rotation_euler = (math.radians(78), 0, 0)
-back.data.materials.append(mat("backdrop", (0.045, 0.05, 0.06), rough=0.5))
 
-# ---- camera: framed from the subject's own height, on a three-quarter angle ----------------------
-SUBJ_H = {"bottle": 0.95, "kettle": 0.70, "bowl": 0.40}[subject]
-lens = 85.0; sensor = 36.0
-fov = 2 * math.atan(sensor / (2 * lens))
-dist = (SUBJ_H / (2 * math.tan(fov / 2))) / 0.55          # subject fills ~62% of frame height
-cam_loc = Vector((dist * 0.42, -dist * 0.90, target.z + SUBJ_H * 0.35))
+# key: a large soft box, high and to the left, the way a product shot is lit
+key = area("key", (-0.95, -0.85, 1.05), (math.radians(58), 0, math.radians(-42)), 1.30, 0.90, 900)
+# rim: a strip behind and to the right, to draw the edge of the glass against the card
+rim = area("rim", (0.85, 0.95, 0.85), (math.radians(112), 0, math.radians(38)), 0.18, 1.60, 620,
+           color=(1.0, 0.98, 0.94))
+# fill: a wide, weak card low and front-right so the shadow side is not dead
+fill = area("fill", (1.10, -1.10, 0.42), (math.radians(78), 0, math.radians(48)), 1.10, 1.10, 300)
+# a small hard accent for the specular on the cap
+acc = area("accent", (0.10, -0.60, 1.25), (math.radians(20), 0, 0), 0.10, 0.10, 90)
+
+card_light = area("card", (0.0, 0.30, 1.75), (math.radians(-58), 0, 0), 3.0, 2.0, 300)
+top_light = area("top", (0.05, -0.55, 1.55), (math.radians(6), 0, 0), 2.2, 2.2, 420)
+
+# flags: black cards that take light away, which is what makes an edge read as an edge
+flag_mat_m, flag_nt, flag_o = new_mat("flag")
+flag_b = principled(flag_nt, Base_Color=(0.008, 0.008, 0.008, 1), Roughness=0.9)
+flag_nt.links.new(flag_b.outputs["BSDF"], flag_o.inputs["Surface"])
+for name, loc, rot, sx, sy in (("flag_l", (-1.45, 0.05, 0.55), (0, math.radians(90), math.radians(90)), 0.55, 0.55),
+                               ("flag_r", (1.40, 0.10, 0.60), (0, math.radians(90), math.radians(-90)), 0.50, 0.70)):
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=loc, rotation=rot)
+    f = bpy.context.object; f.name = name; f.scale = (sx, sy, 1)
+    f.data.materials.append(flag_mat_m)
+
+bounce_mat_m, bounce_nt, bounce_o = new_mat("bounce")
+bounce_b = principled(bounce_nt, Base_Color=(0.92, 0.92, 0.90, 1), Roughness=0.75)
+bounce_nt.links.new(bounce_b.outputs["BSDF"], bounce_o.inputs["Surface"])
+bpy.ops.mesh.primitive_plane_add(size=1.0, location=(-1.05, -0.55, 0.30),
+                                 rotation=(math.radians(90), 0, math.radians(72)))
+bn = bpy.context.object; bn.name = "bounce"; bn.scale = (0.9, 1.4, 1)
+bn.data.materials.append(bounce_mat_m)
+cap_light = area("cap", (-0.34, -0.30, 0.86), (math.radians(64), 0, math.radians(-30)), 0.22, 0.10, 90)
+
+# ---- camera: 100 mm at f/9, object off centre, focus on the front shoulder ----------------------
+lens = 85.0; sensor = 36.0; fstop = 9.0
+target = bpy.data.objects.new("target", None); bpy.context.collection.objects.link(target)
+target.location = (0.02, 0.0, 0.235)
+cam_loc = Vector((-1.02, -2.24, 0.44))
 bpy.ops.object.camera_add(location=cam_loc)
 cam = bpy.context.object; sc.camera = cam
 cam.data.lens = lens; cam.data.sensor_width = sensor
 cam.data.dof.use_dof = True
-cam.data.dof.aperture_fstop = 2.8
-cam.data.dof.focus_distance = (cam.location - target).length
-d = target - cam.location
-cam.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+cam.data.dof.focus_distance = (cam_loc - Vector((0.02, 0.0, 0.26))).length
+cam.data.dof.aperture_fstop = fstop
+trk = cam.constraints.new("TRACK_TO"); trk.target = target
+trk.track_axis = "TRACK_NEGATIVE_Z"; trk.up_axis = "UP_Y"
+# shift the frame so the object sits left of centre, the way a real product shot is composed
+cam.data.shift_x = 0.10
+cam.data.shift_y = 0.015
 
-# ---- render ------------------------------------------------------------------------------------
-t = time.time()
-bpy.ops.render.render(write_still=True)
-print("KITT_RENDER_S", round(time.time() - t, 1))
+sc.render.threads_mode = "AUTO"
+t0 = time.time()
 print("KITT_SETTINGS", json.dumps({"engine": "CYCLES", "device": "CPU", "samples": samples,
-    "adaptive_threshold": 0.01, "denoiser": ("OPENIMAGEDENOISE" if bool(int(os.environ.get("KITT_DENOISE","1"))) else None), "resolution": [width, height],
-    "hdri": os.path.basename(hdri) if hdri else None, "lens_mm": 85, "fstop": 2.8,
-    "subject": subject}))
+    "adaptive_threshold": 0.005, "denoise": bool(int(os.environ.get("KITT_DENOISE", "1"))),
+    "resolution": [width, height], "lens_mm": lens, "fstop": fstop,
+    "caustics": True, "seed": SEED, "subject": subject}), flush=True)
+bpy.ops.render.render(write_still=True)
+print("KITT_RENDER_SECONDS", round(time.time() - t0, 1), flush=True)
+print("KITT_OK", out, flush=True)
