@@ -86,6 +86,12 @@ try {
   $models = "$work\MuseTalk\models"
   # the CLI was renamed from huggingface-cli to hf, so call the library directly and skip the name churn
   python -c "from huggingface_hub import snapshot_download; snapshot_download('TMElyralab/MuseTalk', local_dir=r'$models')" 2>&1 | Select-Object -Last 5 | ForEach-Object { Write-Host $_ }
+  # MuseTalk loads the VAE and the audio encoder from ./models too, so fetch them where it looks.
+  foreach ($pair in @(@('stabilityai/sd-vae-ft-mse','sd-vae-ft-mse'), @('openai/whisper-tiny','whisper'), @('yzd-v/DWPose','dwpose'))) {
+    $repo = $pair[0]; $dest = Join-Path $models $pair[1]
+    Write-Host "downloading $repo into $dest"
+    python -c "from huggingface_hub import snapshot_download; snapshot_download('$repo', local_dir=r'$dest')" 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host $_ }
+  }
   if (Test-Path $models) {
     $result.weights_bytes = (Get-ChildItem -Recurse -File $models | Measure-Object -Property Length -Sum).Sum
   }
