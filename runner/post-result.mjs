@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const WORKER = process.env.LANE_WORKER || 'https://kitt-lane-dispatcher.alien-relay-7k2.workers.dev';
 const JOB_ID = process.env.JOB_ID;
@@ -51,10 +52,12 @@ function walk(dir) {
     const bytes = fs.statSync(full).size;
     if (bytes > budget) continue;
     budget -= bytes;
+    const buf = fs.readFileSync(full);
     artifacts.push({
-      name: full.replace(/^out\//, '').replace(/\\/g, '/'),
+      name: full.replace(/^out[\\/]/, '').replace(/\\/g, '/'),
       bytes,
-      base64: fs.readFileSync(full).toString('base64'),
+      sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+      base64: buf.toString('base64'),
     });
   }
 }

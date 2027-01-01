@@ -84,6 +84,18 @@ export default {
       });
     }
 
+    if (path === '/result' && request.method === 'GET') {
+      const key0 = request.headers.get('x-lane-key') || '';
+      if (!env.LANE_KEY || key0 !== env.LANE_KEY) return json({ error: 'unauthorized' }, 401);
+      const jobId0 = url.searchParams.get('job_id') || '';
+      if (!jobId0) return json({ error: 'job_id required' }, 400);
+      const jobs0 = env.JOBS.get(env.JOBS.idFromName(jobId0));
+      const out0 = await jobs0.fetch('https://jobs/result', { method: 'POST', body: JSON.stringify({ jobId: jobId0 }) }).then((r) => r.json());
+      if (!out0.ok) return json({ error: 'unknown job' }, 404);
+      if (!out0.result) return json({ ok: true, pending: true, jobId: jobId0 }, 202);
+      return json({ ok: true, jobId: jobId0, result: out0.result });
+    }
+
     if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
 
     let body;
@@ -175,6 +187,11 @@ export default {
       });
       if (!dispatch.ok && dispatch.status !== 204) {
         throw new Error(`dispatch failed ${dispatch.status}: ${(await dispatch.text()).slice(0, 200)}`);
+      }
+
+      if (body.async === true) {
+        await limiter.fetch('https://limiter/release', { method: 'POST', body: JSON.stringify({ customer, id: jobId, ...caps }) }).catch(() => {});
+        return json({ ok: true, accepted: true, jobId, kind, poll: `/result?job_id=${jobId}` }, 202);
       }
 
       const deadline = Date.now() + Number(env.LANE_TIMEOUT_SEC || 300) * 1000;
