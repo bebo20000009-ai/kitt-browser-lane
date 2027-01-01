@@ -57,6 +57,8 @@ jobs:
       - name: Prepare job payload
         if: inputs.kind != 'browser'
         shell: pwsh
+        env:
+          JOB: ${{ inputs.job }}
         run: |
           $p = Join-Path $env:RUNNER_TEMP "job.json"
           [IO.File]::WriteAllText($p, $env:JOB, (New-Object Text.UTF8Encoding($false)))
