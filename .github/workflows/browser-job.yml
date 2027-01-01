@@ -54,12 +54,23 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install document tools
+      - name: Prepare job payload
         if: inputs.kind != 'browser'
         shell: pwsh
         run: |
-          python -m pip install --quiet --disable-pip-version-check pypdf
-          choco install libreoffice-fresh -y --no-progress --limit-output
+          $p = Join-Path $env:RUNNER_TEMP "job.json"
+          [IO.File]::WriteAllText($p, $env:JOB, (New-Object Text.UTF8Encoding($false)))
+          "JOB_FILE=$p" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install tools for this kind
+        if: inputs.kind == 'pdf_read'
+        shell: pwsh
+        run: python -m pip install --quiet --disable-pip-version-check pypdf
+
+      - name: Install LibreOffice for this kind
+        if: inputs.kind == 'letter_pdf' || inputs.kind == 'doc_pdf'
+        shell: pwsh
+        run: choco install libreoffice-fresh -y --no-progress --limit-output
 
       - name: Run browser job
         if: inputs.kind == 'browser'
@@ -72,11 +83,7 @@ jobs:
       - name: Run document job
         if: inputs.kind != 'browser'
         shell: pwsh
-        env:
-          JOB: ${{ inputs.job }}
-          KIND: ${{ inputs.kind }}
-          OUT_DIR: out
-        run: python runner/kinds.py
+        run: pwsh -NoProfile -File runner/run-kind.ps1 -Kind '${{ inputs.kind }}' -JobFile $env:JOB_FILE -OutDir (Join-Path $PWD 'out\artifacts')
 
       - name: Lane end
         if: always()
