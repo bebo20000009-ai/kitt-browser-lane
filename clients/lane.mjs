@@ -81,9 +81,11 @@ export async function runJob(job, { label = '', pollMs = 5000, timeoutMs = 15 * 
     }
   }
   const wallMs = new Date(run.updated_at) - new Date(run.run_started_at || run.created_at);
-  const resultPath = path.join(outDir, 'result.json');
-  const result = fs.existsSync(resultPath) ? JSON.parse(fs.readFileSync(resultPath, 'utf8')) : null;
-  return { runId: run.id, conclusion: run.conclusion, htmlUrl: run.html_url, wallMs, outDir, result };
+  const read = (f) => (fs.existsSync(path.join(outDir, f)) ? JSON.parse(fs.readFileSync(path.join(outDir, f), 'utf8')) : null);
+  const result = read('result.json');
+  const summary = read('summary.json');
+  const queuedMs = run.run_started_at ? new Date(run.run_started_at) - new Date(run.created_at) : null;
+  return { runId: run.id, conclusion: run.conclusion, htmlUrl: run.html_url, wallMs, queuedMs, outDir, result, summary };
 }
 
 // ---------------------------------------------------------------- CLI
