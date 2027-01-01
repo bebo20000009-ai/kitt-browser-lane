@@ -300,8 +300,11 @@ async function runTask(task, index, deadlineAt) {
   const DL = path.join(dir, 'downloads');
   for (const d of [dir, SHOTS, DATA, DL]) fs.mkdirSync(d, { recursive: true });
 
-  // a fresh profile for this task and only this task
-  const profileDir = path.join(PROFILES, `${taskId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+  // a fresh profile for this task and only this task, unless the caller restored one
+  const inherited = process.env.CHROME_PROFILE;
+  const profileDir = inherited && fs.existsSync(inherited)
+    ? inherited
+    : path.join(PROFILES, `${taskId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
   fs.mkdirSync(profileDir, { recursive: true });
 
   const started = Date.now();
@@ -584,12 +587,16 @@ async function runTask(task, index, deadlineAt) {
     } catch {}
     killBrowser(proc);
     await sleep(300);
-    // hard isolation: this task's profile never survives the task
-    try {
-      fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-      result.profile = fs.existsSync(profileDir) ? 'left-behind' : 'deleted';
-    } catch {
-      result.profile = 'delete-failed';
+    // hard isolation: this task's profile never survives the task, unless it was restored on purpose
+    if (inherited && fs.existsSync(inherited)) {
+      result.profile = 'kept';
+    } else {
+      try {
+        fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+        result.profile = fs.existsSync(profileDir) ? 'left-behind' : 'deleted';
+      } catch {
+        result.profile = 'delete-failed';
+      }
     }
     result.steps = stepsReport;
     result.wallMs = Date.now() - started;
