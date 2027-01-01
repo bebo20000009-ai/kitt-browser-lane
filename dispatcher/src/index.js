@@ -240,10 +240,21 @@ export default {
         throw new Error(`dispatch failed ${dispatch.status}: ${(await dispatch.text()).slice(0, 200)}`);
       }
 
-      if (body.async === true) {
+      const longKind = ['render', 'blender3d'].includes(kind);
+      if (body.async === true || longKind) {
         // the slot stays taken until the runner pushes its result (or the 15 minute sweep)
         keepSlot = true;
-        return json({ ok: true, accepted: true, jobId, kind, poll: `/result?job_id=${jobId}` }, 202);
+        return json(
+          {
+            ok: true,
+            accepted: true,
+            jobId,
+            kind,
+            poll: `/result?job_id=${jobId}`,
+            note: longKind ? 'render jobs run up to 60 minutes; poll the result until it lands' : undefined,
+          },
+          202
+        );
       }
 
       const deadline = Date.now() + Number(env.LANE_TIMEOUT_SEC || 300) * 1000;
