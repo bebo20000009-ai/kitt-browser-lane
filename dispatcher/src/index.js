@@ -137,6 +137,20 @@ export default {
         }),
       });
       const out = await res.json();
+      if (out.ok && out.customer) {
+        const lim = env.LIMITER.get(env.LIMITER.idFromName(out.customer));
+        await lim
+          .fetch('https://limiter/release', {
+            method: 'POST',
+            body: JSON.stringify({
+              customer: out.customer,
+              id: jobId,
+              concurrent: Number(env.CONCURRENT_CAP || 2),
+              hourly: Number(env.HOURLY_CAP || 20),
+            }),
+          })
+          .catch(() => {});
+      }
       return json(out, out.ok ? 200 : 403);
     }
 
@@ -190,7 +204,7 @@ export default {
       }
 
       if (body.async === true) {
-        await limiter.fetch('https://limiter/release', { method: 'POST', body: JSON.stringify({ customer, id: jobId, ...caps }) }).catch(() => {});
+        // the slot stays taken until the runner pushes its result (or the 15 minute sweep)
         return json({ ok: true, accepted: true, jobId, kind, poll: `/result?job_id=${jobId}` }, 202);
       }
 
@@ -290,7 +304,7 @@ export class LaneJobs {
         at: Date.now(),
       };
       await this.state.storage.put(key, rec);
-      return json({ ok: true });
+      return json({ ok: true, customer: rec.customer });
     }
 
     if (url.pathname === '/result') {
