@@ -102,19 +102,7 @@ export default {
       const out0 = await jobs0.fetch('https://jobs/result', { method: 'POST', body: JSON.stringify({ jobId: jobId0 }) }).then((r) => r.json());
       if (!out0.ok) return json({ error: 'unknown job' }, 404);
       if (!out0.result) return json({ ok: true, pending: true, jobId: jobId0 }, 202);
-      // reassemble the chunked artifacts before answering
-      const artifacts = [];
-      for (const a of out0.result.artifacts || []) {
-        const chunks = [];
-        for (let i = 0; i < (a.chunks || 0); i++) {
-          const r = await jobs0
-            .fetch('https://jobs/chunk-get', { method: 'POST', body: JSON.stringify({ jobId: jobId0, index: a.firstChunk + i }) })
-            .then((x) => x.json());
-          if (r.ok && r.data) chunks.push(r.data);
-        }
-        artifacts.push({ ...a, base64: chunks.join('') });
-      }
-      return json({ ok: true, jobId: jobId0, result: { ...out0.result, artifacts } });
+      return json({ ok: true, jobId: jobId0, result: await withArtifacts(env, jobs0, jobId0, out0.result) });
     }
 
     if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
@@ -271,6 +259,7 @@ export default {
       if (!result) throw new Error('the job did not report back in time');
       if (!result.ok) throw new Error(result.error || 'the job failed without a reason');
 
+      const full = await withArtifacts(env, jobs, jobId, result);
       return json({
         source: 'windows-lane',
         kind,
@@ -278,7 +267,7 @@ export default {
         customer,
         ok: true,
         wallSeconds: Math.round((Date.now() - started) / 1000),
-        artifacts: result.artifacts || [],
+        artifacts: full.artifacts,
         finalUrl: result.finalUrl,
         title: result.title,
         tasks: result.tasks || null,
@@ -295,6 +284,27 @@ export default {
     }
   },
 };
+
+
+/** Assemble the chunked artifact bytes so every answer carries decodable base64. */
+async function withArtifacts(env, jobs, jobId, result) {
+  const artifacts = [];
+  for (const a of (result && result.artifacts) || []) {
+    const first = Number(a.firstChunk || 0);
+    const n = Number(a.chunks || 0);
+    const parts = [];
+    for (let i = 0; i < n; i++) {
+      const r = await jobs
+        .fetch('https://jobs/chunk-get', { method: 'POST', body: JSON.stringify({ jobId, index: first + i }) })
+        .then((x) => x.json())
+        .catch(() => ({ ok: false }));
+      if (r.ok && r.data) parts.push(r.data);
+    }
+    const base64 = parts.join('');
+    artifacts.push({ ...a, firstChunk: first, chunks: n, base64, bytes: a.bytes || Math.floor((base64.length * 3) / 4) });
+  }
+  return { ...result, artifacts };
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
