@@ -51,7 +51,7 @@ function walk(dir) {
     }
     if (full.endsWith('.crdownload')) continue;
     const bytes = fs.statSync(full).size;
-    if (bytes > budget) continue;
+    if (bytes === 0 || bytes > budget) continue; // an empty file is not an artifact
     budget -= bytes;
     const buf = fs.readFileSync(full);
     artifacts.push({
