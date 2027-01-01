@@ -1,0 +1,59 @@
+name: browser-job
+
+# kitt browser lane: one Windows runner, one real browser, one job, then gone.
+# Nothing is installed, no desktop is handed out, state is files and artifacts only.
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: 'Job JSON: {"url":..., "steps":[...]} or {"url":..., "prompt":...}'
+        required: true
+        type: string
+      label:
+        description: 'Optional label echoed into the log'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: browser
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Lane start
+        shell: pwsh
+        run: |
+          "LANE_START $((Get-Date).ToUniversalTime().ToString('o')) runner=$env:RUNNER_NAME os=$env:RUNNER_OS label=${{ inputs.label }}"
+          "node $(node -v)"
+
+      - name: Run browser job
+        shell: pwsh
+        env:
+          JOB: ${{ inputs.job }}
+          OUT_DIR: out
+        run: |
+          node runner/cdp-job.mjs
+
+      - name: Lane end
+        if: always()
+        shell: pwsh
+        run: |
+          "LANE_END $((Get-Date).ToUniversalTime().ToString('o'))"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lane-${{ github.run_id }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 3

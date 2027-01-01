@@ -1,0 +1,8 @@
+{
+  "url": "https://kitt.andriahq.cv",
+  "steps": [
+    {"op": "goto", "url": "https://kitt.andriahq.cv"},
+    {"op": "sleep", "ms": 2000},
+    {"op": "screenshot", "name": "kitt-home", "fullPage": true}
+  ]
+}

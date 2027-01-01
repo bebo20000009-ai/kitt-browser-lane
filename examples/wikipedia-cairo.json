@@ -1,0 +1,11 @@
+{
+  "url": "https://www.wikipedia.org",
+  "steps": [
+    {"op": "goto", "url": "https://www.wikipedia.org"},
+    {"op": "waitFor", "selector": "input[name=search]", "timeoutMs": 20000},
+    {"op": "type", "selector": "input[name=search]", "value": "Cairo", "submit": true},
+    {"op": "waitFor", "selector": "#firstHeading", "timeoutMs": 30000},
+    {"op": "screenshot", "name": "cairo-article", "fullPage": false},
+    {"op": "extract", "name": "cairo", "js": "return {title: document.title, heading: document.querySelector('#firstHeading')?.innerText, firstParagraph: document.querySelector('#mw-content-text p')?.innerText, url: location.href};"}
+  ]
+}
