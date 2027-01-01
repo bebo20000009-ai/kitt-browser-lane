@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $resultPath = Join-Path (Split-Path $OutDir -Parent) "result.json"
 
-$ext = switch ($Kind) { "zip" { "zip" } "pdf_read" { "json" } "skin_detail" { "jpg" } "render" { "png" } "blender3d" { "png" } default { "pdf" } }
+$ext = switch ($Kind) { "zip" { "zip" } "pdf_read" { "json" } "skin_detail" { "jpg" } "lipsync_bench" { "json" } "render" { "png" } "blender3d" { "png" } default { "pdf" } }
 $out = Join-Path $OutDir ("result." + $ext)
 
 try {
@@ -17,6 +17,13 @@ try {
     $log = pwsh -NoProfile -File "runner/kinds/doc_to_pdf.ps1" -JobJson $JobFile -Out $out 2>&1
   } elseif ($Kind -eq "skin_detail") {
     $log = python "runner/kinds/skin_detail.py" $JobFile $out 2>&1
+  } elseif ($Kind -eq "lipsync_bench") {
+    # this kind reads its payload from KITT_JOB and writes to payload.out
+    $spec = Get-Content -Raw $JobFile | ConvertFrom-Json
+    $spec | Add-Member -NotePropertyName out -NotePropertyValue $out -Force
+    $env:KITT_JOB = ($spec | ConvertTo-Json -Compress -Depth 10)
+    $env:KITT_WORK = Join-Path $env:RUNNER_TEMP "kitt-lipsync"
+    $log = pwsh -NoProfile -File "runner/kinds/lipsync-bench.ps1" 2>&1
   } elseif ($Kind -eq "render" -or $Kind -eq "blender3d") {
     if (-not (Test-Path "runner/kinds/render.ps1")) { throw "the render kind is not in this lane yet" }
     $log = pwsh -NoProfile -File "runner/kinds/render.ps1" -JobJson $JobFile -Out $out 2>&1
