@@ -102,7 +102,19 @@ export default {
       const out0 = await jobs0.fetch('https://jobs/result', { method: 'POST', body: JSON.stringify({ jobId: jobId0 }) }).then((r) => r.json());
       if (!out0.ok) return json({ error: 'unknown job' }, 404);
       if (!out0.result) return json({ ok: true, pending: true, jobId: jobId0 }, 202);
-      return json({ ok: true, jobId: jobId0, result: out0.result });
+      // reassemble the chunked artifacts before answering
+      const artifacts = [];
+      for (const a of out0.result.artifacts || []) {
+        const chunks = [];
+        for (let i = 0; i < (a.chunks || 0); i++) {
+          const r = await jobs0
+            .fetch('https://jobs/chunk-get', { method: 'POST', body: JSON.stringify({ jobId: jobId0, index: a.firstChunk + i }) })
+            .then((x) => x.json());
+          if (r.ok && r.data) chunks.push(r.data);
+        }
+        artifacts.push({ ...a, base64: chunks.join('') });
+      }
+      return json({ ok: true, jobId: jobId0, result: { ...out0.result, artifacts } });
     }
 
     if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
@@ -160,6 +172,21 @@ export default {
           })
           .catch(() => {});
       }
+      return json(out, out.ok ? 200 : 403);
+    }
+
+    // ------------------------------------------------------------- runner chunks
+    if (path === '/push-chunk') {
+      const jobId = String(body.job_id || '');
+      const token = String(body.callback_token || '');
+      if (!jobId || !token) return json({ error: 'job_id and callback_token required' }, 400);
+      const jobs = env.JOBS.get(env.JOBS.idFromName(jobId));
+      const out = await jobs
+        .fetch('https://jobs/chunk', {
+          method: 'POST',
+          body: JSON.stringify({ jobId, token, index: body.index, artifact: body.artifact, data: body.data }),
+        })
+        .then((r) => r.json());
       return json(out, out.ok ? 200 : 403);
     }
 
@@ -318,6 +345,18 @@ export class LaneJobs {
       };
       await this.state.storage.put(key, rec);
       return json({ ok: true, customer: rec.customer });
+    }
+
+    if (url.pathname === '/chunk') {
+      if (String(body.token) !== String(rec.token)) return json({ ok: false, error: 'bad token' }, 403);
+      const index = Number(body.index || 0);
+      await this.state.storage.put(`chunk:${id}:${index}`, { artifact: body.artifact, data: body.data });
+      return json({ ok: true, index });
+    }
+
+    if (url.pathname === '/chunk-get') {
+      const rec2 = await this.state.storage.get(`chunk:${id}:${Number(body.index || 0)}`);
+      return json({ ok: !!rec2, data: rec2 ? rec2.data : null });
     }
 
     if (url.pathname === '/result') {

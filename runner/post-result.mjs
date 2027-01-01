@@ -13,6 +13,7 @@ const JOB_ID = process.env.JOB_ID;
 const TOKEN = process.env.CALLBACK_TOKEN;
 const KIND = process.env.KIND || 'browser';
 const LIMIT = 30 * 1024 * 1024;
+const CHUNK = 700 * 1024;
 
 if (!JOB_ID || !TOKEN) {
   console.error('job id or callback token missing');
@@ -83,14 +84,40 @@ const body = {
   })),
 };
 
-const res = await fetch(`${WORKER}/push`, {
+// artifacts travel in chunks: a Durable Object value is small, so the base64 is split
+const chunks = [];
+for (const a of body.artifacts) {
+  const data = a.base64 || '';
+  delete a.base64;
+  a.firstChunk = chunks.length;
+  a.chunks = 0;
+  for (let i = 0; i < data.length; i += CHUNK) {
+    chunks.push({ artifact: a.name, index: chunks.length, data: data.slice(i, i + CHUNK) });
+    a.chunks += 1;
+  }
+}
+
+const head = await fetch(`${WORKER}/push`, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(body),
+  body: JSON.stringify({ ...body, chunk_count: chunks.length }),
 });
-const answer = await res.json().catch(() => null);
-if (!res.ok || !answer || !answer.ok) {
-  console.error(`push failed (${res.status}): ${(answer && answer.error) || 'no answer'}`);
+const headAnswer = await head.json().catch(() => null);
+if (!head.ok || !headAnswer || !headAnswer.ok) {
+  console.error(`push failed (${head.status}): ${(headAnswer && headAnswer.error) || 'no answer'}`);
   process.exit(3);
+}
+
+for (const c of chunks) {
+  const r = await fetch(`${WORKER}/push-chunk`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ job_id: JOB_ID, callback_token: TOKEN, ...c }),
+  });
+  const a = await r.json().catch(() => null);
+  if (!r.ok || !a || !a.ok) {
+    console.error(`chunk ${c.index} failed (${r.status}): ${(a && a.error) || 'no answer'}`);
+    process.exit(4);
+  }
 }
 console.log(`pushed ${artifacts.length} artifact(s), ${(LIMIT - budget / 1024 / 1024).toFixed(1)} MB, ok=${ok}`);
