@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $resultPath = Join-Path (Split-Path $OutDir -Parent) "result.json"
 
-$ext = switch ($Kind) { "zip" { "zip" } "pdf_read" { "json" } "render" { "png" } default { "pdf" } }
+$ext = switch ($Kind) { "zip" { "zip" } "pdf_read" { "json" } "skin_detail" { "jpg" } "render" { "png" } "blender3d" { "png" } default { "pdf" } }
 $out = Join-Path $OutDir ("result." + $ext)
 
 try {
@@ -15,7 +15,9 @@ try {
     $log = python "runner/kinds/pdf_read.py" $JobFile $out 2>&1
   } elseif ($Kind -eq "letter_pdf" -or $Kind -eq "doc_pdf") {
     $log = pwsh -NoProfile -File "runner/kinds/doc_to_pdf.ps1" -JobJson $JobFile -Out $out 2>&1
-  } elseif ($Kind -eq "render") {
+  } elseif ($Kind -eq "skin_detail") {
+    $log = python "runner/kinds/skin_detail.py" $JobFile $out 2>&1
+  } elseif ($Kind -eq "render" -or $Kind -eq "blender3d") {
     if (-not (Test-Path "runner/kinds/render.ps1")) { throw "the render kind is not in this lane yet" }
     $log = pwsh -NoProfile -File "runner/kinds/render.ps1" -JobJson $JobFile -Out $out 2>&1
   } else {
