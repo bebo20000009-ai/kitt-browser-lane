@@ -84,6 +84,15 @@ export default {
       });
     }
 
+    if (path === '/limits' && request.method === 'GET') {
+      const key0 = request.headers.get('x-lane-key') || '';
+      if (!env.LANE_KEY || key0 !== env.LANE_KEY) return json({ error: 'unauthorized' }, 401);
+      const c = url.searchParams.get('customer') || '';
+      const lim = env.LIMITER.get(env.LIMITER.idFromName(c));
+      const out = await lim.fetch('https://limiter/stats', { method: 'POST', body: JSON.stringify({ customer: c }) }).then((r) => r.json());
+      return json({ ok: true, customer: c, limits: out, caps: { concurrent: Number(env.CONCURRENT_CAP || 2), hourly: Number(env.HOURLY_CAP || 20) } });
+    }
+
     if (path === '/result' && request.method === 'GET') {
       const key0 = request.headers.get('x-lane-key') || '';
       if (!env.LANE_KEY || key0 !== env.LANE_KEY) return json({ error: 'unauthorized' }, 401);
@@ -187,6 +196,7 @@ export default {
     }
 
     const started = Date.now();
+    let keepSlot = false;
     try {
       const jobs = env.JOBS.get(env.JOBS.idFromName(jobId));
       const token = crypto.randomUUID();
@@ -205,6 +215,7 @@ export default {
 
       if (body.async === true) {
         // the slot stays taken until the runner pushes its result (or the 15 minute sweep)
+        keepSlot = true;
         return json({ ok: true, accepted: true, jobId, kind, poll: `/result?job_id=${jobId}` }, 202);
       }
 
@@ -238,9 +249,11 @@ export default {
     } catch (e) {
       return json({ error: 'lane_failed', detail: String((e && e.message) || e), jobId }, 502);
     } finally {
-      await limiter
-        .fetch('https://limiter/release', { method: 'POST', body: JSON.stringify({ customer, id: jobId, ...caps }) })
-        .catch(() => {});
+      if (!keepSlot) {
+        await limiter
+          .fetch('https://limiter/release', { method: 'POST', body: JSON.stringify({ customer, id: jobId, ...caps }) })
+          .catch(() => {});
+      }
     }
   },
 };
@@ -350,6 +363,10 @@ export class LaneLimiter {
       delete active[id];
       await this.state.storage.put(`c:${customer}`, active);
       return json({ ok: true, active: Object.keys(active).length, used });
+    }
+
+    if (url.pathname === '/stats') {
+      return json({ active: Object.keys(active), used, concurrentCap, hourlyCap });
     }
 
     return json({ error: 'not found' }, 404);
